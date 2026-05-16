@@ -49,11 +49,12 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
       if (done) break
 
       const chunk = decoder.decode(value, { stream: true })
-      const lines = chunk.split("\n").filter((l) => l.startsWith("data: "))
+      const lines = chunk.split("\n").filter((line) => line.startsWith("data: "))
 
       for (const line of lines) {
         const raw = line.replace("data: ", "").trim()
         if (raw === "[DONE]") break
+
         try {
           const parsed = JSON.parse(raw)
           const token = parsed.choices?.[0]?.delta?.content || ""
@@ -62,7 +63,7 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
             onChunk(token, fullText)
           }
         } catch {
-          // skip malformed chunks
+          // Ignore incomplete streaming chunks.
         }
       }
     }
@@ -79,25 +80,68 @@ export async function extractPdfText(file) {
     const arrayBuffer = await file.arrayBuffer()
     const pdf = await pdfjsLib.getDocument({
       data: arrayBuffer,
-      // Disable font fetching entirely — avoids the warning and we don't need fonts for text extraction
       useSystemFonts: true,
       disableFontFace: true,
     }).promise
 
-    let text = ""
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i)
-      const content = await page.getTextContent()
-      text += content.items.map((item) => item.str).join(" ") + "\n"
+    const pages = []
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber)
+      const content = await page.getTextContent({
+        normalizeWhitespace: true,
+        disableCombineTextItems: false,
+      })
+      const pageText = textItemsToLines(content.items)
+
+      if (pageText) {
+        pages.push(`--- Page ${pageNumber} ---\n${pageText}`)
+      }
+
+      page.cleanup()
     }
 
-    const result = text.trim()
-    if (!result) throw new Error("PDF appears to be empty or image-based (no extractable text)")
-    return result
+    const result = pages.join("\n\n").trim()
+    if (!result) {
+      throw new Error("PDF appears to be empty or image-based. This reader can only extract selectable text.")
+    }
+
+    return {
+      text: result,
+      pageCount: pdf.numPages,
+      extractedPageCount: pages.length,
+    }
   } catch (err) {
     console.error("PDF extraction error:", err)
     throw new Error(err.message || "Failed to read PDF")
   }
+}
+
+function textItemsToLines(items = []) {
+  const lines = new Map()
+
+  for (const item of items) {
+    const value = item.str?.trim()
+    if (!value) continue
+
+    const [, , , , x = 0, y = 0] = item.transform || []
+    const lineKey = Math.round(y)
+    const current = lines.get(lineKey) || []
+    current.push({ x, value })
+    lines.set(lineKey, current)
+  }
+
+  return [...lines.entries()]
+    .sort(([a], [b]) => b - a)
+    .map(([, lineItems]) =>
+      lineItems
+        .sort((a, b) => a.x - b.x)
+        .map((item) => item.value)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter(Boolean)
+    .join("\n")
 }
 
 export async function fileToBase64(file) {

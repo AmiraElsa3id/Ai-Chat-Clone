@@ -3,6 +3,8 @@ import { modes, defaultMode } from "../utils/modeConfig"
 import { checkSafety } from "../utils/promptSafety"
 import { sendMessage, extractPdfText, fileToBase64 } from "../api/huggingface"
 import { generateImage } from "../api/imageGen"
+import { trimHistory } from "../utils/contextWindow"
+import { estimateMessagesTokens, isMessageTooLarge, TOKEN_LIMIT } from "../utils/tokenCounter"
 import {
   getAllSessions,
   createSession,
@@ -11,6 +13,7 @@ import {
 } from "../api/sessionsApi"
 
 const ChatContext = createContext(null)
+const PDF_TEXT_CHAR_LIMIT = 3600
 
 export function ChatProvider({ children }) {
   const [sessions, setSessions] = useState([])
@@ -65,7 +68,7 @@ export function ChatProvider({ children }) {
   }
 
   // ─── Send message (text + optional file) ──────────────────────────
-  async function handleSendMessage(text, file = null) {
+  async function handleSendMessage(text, attachment = null) {
     if (!text.trim() || isLoading) return
 
     const { isSafe, reason } = checkSafety(text)
@@ -82,7 +85,7 @@ export function ChatProvider({ children }) {
         session = await createSession(text.slice(0, 40), currentMode, config.model)
         setSessions((prev) => [session, ...prev])
         setCurrentSession(session)
-      } catch (err) {
+      } catch {
         setError("Failed to create session")
         return
       }
@@ -91,24 +94,45 @@ export function ChatProvider({ children }) {
     // ── Build user message content ──
     let userContent = text
     let userMessageMeta = {}
+    const file = attachment?.file || attachment
+    const selectedFileType = attachment?.type || (
+      file?.type === "application/pdf" ? "pdf" : file?.type?.startsWith("image/") ? "image" : null
+    )
 
     if (file) {
-      if (file.type === "application/pdf") {
-        // Extract PDF text and append to message
+      if (selectedFileType === "pdf") {
         try {
-          const pdfText = await extractPdfText(file)
-          userContent = `${text}\n\n📄 **Attached PDF: ${file.name}**\n\`\`\`\n${pdfText.slice(0, 6000)}\n\`\`\``
-          userMessageMeta = { attachmentName: file.name, attachmentType: "pdf" }
+          const pdf = await extractPdfText(file)
+          const wasTruncated = pdf.text.length > PDF_TEXT_CHAR_LIMIT
+          const pdfText = wasTruncated
+            ? `${pdf.text.slice(0, PDF_TEXT_CHAR_LIMIT)}\n\n[PDF text truncated to fit the chat context.]`
+            : pdf.text
+
+          userContent = [
+            text,
+            "",
+            `Attached PDF: ${file.name}`,
+            `Pages with extractable text: ${pdf.extractedPageCount}/${pdf.pageCount}`,
+            "```",
+            pdfText,
+            "```",
+          ].join("\n")
+          userMessageMeta = {
+            attachmentName: file.name,
+            attachmentType: "pdf",
+            attachmentPageCount: pdf.pageCount,
+            attachmentExtractedPageCount: pdf.extractedPageCount,
+            attachmentTruncated: wasTruncated,
+          }
         } catch (err) {
-          setError("Failed to read PDF")
+          setError(err.message || "Failed to read PDF")
           return
         }
-      } else if (file.type.startsWith("image/")) {
-        // Convert image to base64 for vision model
+      } else if (selectedFileType === "image") {
         try {
           const base64 = await fileToBase64(file)
           userMessageMeta = { attachmentName: file.name, attachmentType: "image", attachmentUrl: base64 }
-        } catch (err) {
+        } catch {
           setError("Failed to read image")
           return
         }
@@ -124,7 +148,7 @@ export function ChatProvider({ children }) {
 
     // ── Build the message for API (vision uses content array) ──
     const apiUserMessage =
-      file?.type.startsWith("image/") && userMessageMeta.attachmentUrl
+      selectedFileType === "image" && userMessageMeta.attachmentUrl
         ? {
             role: "user",
             content: [
@@ -139,8 +163,19 @@ export function ChatProvider({ children }) {
 
     const prevMessages = session.messages || []
     const updatedMessages = [...prevMessages, userMessage]
-    const apiMessages = [
-      ...prevMessages.map((m) =>
+    const trimmedMessages = trimHistory(updatedMessages)
+
+    if (!trimmedMessages.includes(userMessage) || isMessageTooLarge(userContent)) {
+      setError("This message is too large for the current token limit. Try shortening it or using a smaller file.")
+      return
+    }
+
+    if (estimateMessagesTokens(trimmedMessages) >= TOKEN_LIMIT) {
+      setError("This conversation is at the token limit. Start a new chat or shorten the context.")
+      return
+    }
+
+    const apiMessages = trimmedMessages.map((m) =>
         m.attachmentType === "image" && m.attachmentUrl
           ? {
               role: m.role,
@@ -150,9 +185,8 @@ export function ChatProvider({ children }) {
               ],
             }
           : { role: m.role, content: m.content }
-      ),
-      apiUserMessage,
-    ]
+      )
+    apiMessages[apiMessages.length - 1] = apiUserMessage
 
     // Optimistic UI
     setCurrentSession({ ...session, messages: updatedMessages })
@@ -198,13 +232,13 @@ export function ChatProvider({ children }) {
         session = await createSession(prompt.slice(0, 40), "image", modes.image.model)
         setSessions((prev) => [session, ...prev])
         setCurrentSession(session)
-      } catch (err) {
+      } catch {
         setError("Failed to create session")
         return
       }
     }
 
-    const userMessage = { role: "user", content: `🖼️ ${prompt}` }
+    const userMessage = { role: "user", content: `Image prompt: ${prompt}` }
     const updatedMessages = [...(session.messages || []), userMessage]
     setCurrentSession({ ...session, messages: updatedMessages })
     setIsLoading(true)

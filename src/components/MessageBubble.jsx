@@ -1,103 +1,7 @@
-// import { useState } from "react"
-// import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip"
-// import { useChat } from "../context/ChatContext"
-
-// export default function MessageBubble({ message }) {
-//   const isUser = message.role === "user"
-//   const isImage = message.type === "image"
-//   const [isSpeaking, setIsSpeaking] = useState(false)
-//   const { handleSendMessage } = useChat()
-
-//   // ── Text to Speech ──
-//   function handleTTS() {
-//     if (isSpeaking) {
-//       window.speechSynthesis.cancel()
-//       setIsSpeaking(false)
-//       return
-//     }
-//     const utterance = new SpeechSynthesisUtterance(message.content)
-//     utterance.onend = () => setIsSpeaking(false)
-//     window.speechSynthesis.speak(utterance)
-//     setIsSpeaking(true)
-//   }
-
-//   // ── Replay (resend the user message) ──
-//   async function handleReplay() {
-//     if (!isUser || isImage) return
-//     await handleSendMessage(message.content)
-//   }
-
-//   return (
-//     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-//       <div
-//         className={`relative group max-w-[75%] px-4 py-3 rounded-2xl text-sm leading-relaxed ${
-//           isUser
-//             ? "bg-primary text-primary-foreground rounded-br-sm"
-//             : "bg-muted text-foreground rounded-bl-sm"
-//         }`}
-//       >
-//         {/* ── Image message ── */}
-//         {isImage ? (
-//           <img
-//             src={message.content}
-//             alt="Generated"
-//             className="rounded-lg max-w-full"
-//           />
-//         ) : (
-//           <>
-//             {/* ── Text message ── */}
-//             <p className="whitespace-pre-wrap">{message.content}</p>
-
-//             {/* ── Action buttons row ── */}
-//             <div className="absolute -bottom-6 right-0 flex items-center gap-2 opacity-0 group-hover:opacity-100 transition">
-
-//               {/* Replay — only on user messages */}
-//               {isUser && (
-//                 <TooltipProvider>
-//                   <Tooltip>
-//                     <TooltipTrigger asChild>
-//                       <button
-//                         onClick={handleReplay}
-//                         className="text-xs text-muted-foreground hover:text-foreground transition"
-//                       >
-//                         🔁 Replay
-//                       </button>
-//                     </TooltipTrigger>
-//                     <TooltipContent>Resend this message</TooltipContent>
-//                   </Tooltip>
-//                 </TooltipProvider>
-//               )}
-
-//               {/* TTS — only on assistant messages */}
-//               {!isUser && (
-//                 <TooltipProvider>
-//                   <Tooltip>
-//                     <TooltipTrigger asChild>
-//                       <button
-//                         onClick={handleTTS}
-//                         className="text-xs text-muted-foreground hover:text-foreground transition"
-//                       >
-//                         {isSpeaking ? "🔇 Stop" : "🔊 Listen"}
-//                       </button>
-//                     </TooltipTrigger>
-//                     <TooltipContent>
-//                       {isSpeaking ? "Stop speaking" : "Read aloud"}
-//                     </TooltipContent>
-//                   </Tooltip>
-//                 </TooltipProvider>
-//               )}
-
-//             </div>
-//           </>
-//         )}
-//       </div>
-//     </div>
-//   )
-// }
-
 import { useState } from "react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip"
 import { useChat } from "../context/ChatContext"
+import { Bot, MessageCircleReply, Square, UserRound, Volume2 } from "lucide-react"
 
 export default function MessageBubble({ message }) {
   const isUser = message.role === "user"
@@ -111,6 +15,7 @@ export default function MessageBubble({ message }) {
       setIsSpeaking(false)
       return
     }
+
     const utterance = new SpeechSynthesisUtterance(message.content)
     utterance.onend = () => setIsSpeaking(false)
     window.speechSynthesis.speak(utterance)
@@ -118,48 +23,54 @@ export default function MessageBubble({ message }) {
   }
 
   return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+    <div className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}>
+      {!isUser && (
+        <div className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-primary shadow-sm">
+          <Bot className="size-4" />
+        </div>
+      )}
+
       <div
-        className={`relative group max-w-[75%] px-4 py-3 rounded-2xl text-sm leading-relaxed ${
+        className={`group relative max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm sm:max-w-[75%] ${
           isUser
-            ? "bg-primary text-primary-foreground rounded-br-sm"
-            : "bg-muted text-foreground rounded-bl-sm"
+            ? "rounded-br-md bg-primary text-primary-foreground"
+            : "rounded-bl-md border border-border bg-card text-foreground"
         }`}
       >
         {isImage ? (
-          <img src={message.content} alt="Generated" className="rounded-lg max-w-full" />
+          <img src={message.content} alt="Generated" className="max-w-full rounded-xl" />
         ) : (
           <>
             <p className="whitespace-pre-wrap">{message.content}</p>
 
-            {/* ── Action buttons ── */}
-            <div className="absolute -bottom-6 right-0 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition">
-
-              {/* 💬 Reply — on all messages */}
+            <div className={`absolute -bottom-7 flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100 ${isUser ? "right-0" : "left-0"}`}>
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
                       onClick={() => setReplyTo(message)}
-                      className="text-xs text-muted-foreground hover:text-foreground transition"
+                      className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-1 text-xs text-muted-foreground shadow-sm ring-1 ring-border transition hover:text-foreground"
+                      aria-label="Reply to this message"
                     >
-                      💬 Reply
+                      <MessageCircleReply className="size-3" />
+                      Reply
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>Reply to this message</TooltipContent>
                 </Tooltip>
               </TooltipProvider>
 
-              {/* 🔊 TTS — only on assistant messages */}
               {!isUser && (
                 <TooltipProvider>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
                         onClick={handleTTS}
-                        className="text-xs text-muted-foreground hover:text-foreground transition"
+                        className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-1 text-xs text-muted-foreground shadow-sm ring-1 ring-border transition hover:text-foreground"
+                        aria-label={isSpeaking ? "Stop speaking" : "Read aloud"}
                       >
-                        {isSpeaking ? "🔇 Stop" : "🔊 Listen"}
+                        {isSpeaking ? <Square className="size-3" /> : <Volume2 className="size-3" />}
+                        {isSpeaking ? "Stop" : "Listen"}
                       </button>
                     </TooltipTrigger>
                     <TooltipContent>{isSpeaking ? "Stop speaking" : "Read aloud"}</TooltipContent>
@@ -170,6 +81,12 @@ export default function MessageBubble({ message }) {
           </>
         )}
       </div>
+
+      {isUser && (
+        <div className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+          <UserRound className="size-4" />
+        </div>
+      )}
     </div>
   )
 }

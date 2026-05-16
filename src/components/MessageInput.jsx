@@ -3,6 +3,7 @@ import { useChat } from "../context/ChatContext"
 import { Button } from "./ui/button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip"
 import { estimateTokens } from "../utils/tokenCounter"
+import { FileText, Image, Loader2, Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
 
 const HF_TOKEN = import.meta.env.VITE_HF_TOKEN
 const WHISPER_URL = "https://router.huggingface.co/hf-inference/models/openai/whisper-large-v3"
@@ -12,7 +13,8 @@ export default function MessageInput() {
   const [input, setInput] = useState("")
   const [isListening, setIsListening] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
-  const [attachedFile, setAttachedFile] = useState(null) // ← file state
+  const [attachedFile, setAttachedFile] = useState(null)
+  const [attachmentType, setAttachmentType] = useState("pdf")
   const recorderRef = useRef(null)
   const chunksRef = useRef([])
   const textareaRef = useRef(null)
@@ -20,7 +22,6 @@ export default function MessageInput() {
   const isImageMode = currentMode === "image"
   const tokenEstimate = estimateTokens(input)
 
-  // ── Send message ──
   async function handleSend() {
     if (!input.trim() || isLoading) return
     let text = input.trim()
@@ -35,6 +36,8 @@ export default function MessageInput() {
     setInput("")
     resetTextareaHeight()
     const fileToSend = attachedFile
+      ? { file: attachedFile, type: attachmentType }
+      : null
     setAttachedFile(null)
 
     if (isImageMode) {
@@ -55,13 +58,13 @@ export default function MessageInput() {
     }
   }
 
-  // ── File attachment ──
   function handleFileChange(e) {
     const file = e.target.files[0]
     if (!file) return
 
-    const allowed = ["application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif"]
-    if (!allowed.includes(file.type)) {
+    const extension = file.name.split(".").pop()?.toLowerCase()
+    const allowedExtensions = ["pdf", "png", "jpg", "jpeg", "webp", "gif"]
+    if (!allowedExtensions.includes(extension)) {
       alert("Only PDF and image files (PNG, JPG, WEBP, GIF) are supported.")
       return
     }
@@ -72,10 +75,10 @@ export default function MessageInput() {
     }
 
     setAttachedFile(file)
-    e.target.value = "" // reset so same file can be reattached
+    setAttachmentType(file.type === "application/pdf" || extension === "pdf" ? "pdf" : "image")
+    e.target.value = ""
   }
 
-  // ── Voice recording ──
   async function startRecording() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -139,9 +142,9 @@ export default function MessageInput() {
   }
 
   function getMicIcon() {
-    if (isTranscribing) return "⏳"
-    if (isListening) return "🔴"
-    return "🎙️"
+    if (isTranscribing) return <Loader2 className="size-4 animate-spin" />
+    if (isListening) return <Square className="size-4" />
+    return <Mic className="size-4" />
   }
 
   function getMicTooltip() {
@@ -151,50 +154,64 @@ export default function MessageInput() {
   }
 
   return (
-    <div className="max-w-3xl mx-auto w-full flex flex-col gap-2">
-
-      {/* ── Reply quote bar ── */}
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
       {replyTo && (
-        <div className="flex items-start justify-between gap-2 bg-muted border-l-2 border-primary px-3 py-2 rounded-lg">
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 shadow-sm">
           <div className="flex flex-col gap-0.5 overflow-hidden">
             <p className="text-xs font-medium text-foreground">
               {replyTo.role === "user" ? "You" : "Assistant"}
             </p>
-            <p className="text-xs text-muted-foreground truncate">
+            <p className="truncate text-xs text-muted-foreground">
               {replyTo.content.slice(0, 120)}{replyTo.content.length > 120 ? "..." : ""}
             </p>
           </div>
           <button
             onClick={() => setReplyTo(null)}
-            className="text-xs text-muted-foreground hover:text-foreground shrink-0 mt-0.5"
+            className="mt-0.5 shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            aria-label="Cancel reply"
           >
-            ✕
+            <X className="size-3.5" />
           </button>
         </div>
       )}
 
-      {/* ── Attached file preview ── */}
       {attachedFile && (
-        <div className="flex items-center justify-between gap-2 bg-muted border-l-2 border-blue-400 px-3 py-2 rounded-lg">
-          <div className="flex items-center gap-2 overflow-hidden">
-            <span className="text-sm">{attachedFile.type === "application/pdf" ? "📄" : "🖼️"}</span>
-            <p className="text-xs text-foreground truncate">{attachedFile.name}</p>
-            <p className="text-xs text-muted-foreground shrink-0">
+        <div className="flex flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            {attachmentType === "pdf" ? (
+              <FileText className="size-4 shrink-0 text-primary" />
+            ) : (
+              <Image className="size-4 shrink-0 text-primary" />
+            )}
+            <p className="truncate text-xs text-foreground">{attachedFile.name}</p>
+            <p className="shrink-0 text-xs text-muted-foreground">
               ({(attachedFile.size / 1024).toFixed(0)} KB)
             </p>
           </div>
-          <button
-            onClick={() => setAttachedFile(null)}
-            className="text-xs text-muted-foreground hover:text-foreground shrink-0"
-          >
-            ✕
-          </button>
+          <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              Type
+              <select
+                value={attachmentType}
+                onChange={(e) => setAttachmentType(e.target.value)}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="pdf">PDF document</option>
+                <option value="image">Image</option>
+              </select>
+            </label>
+            <button
+              onClick={() => setAttachedFile(null)}
+              className="shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+              aria-label="Remove attachment"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
-      <div className="flex items-end gap-2 bg-muted rounded-2xl px-4 py-3">
-
-        {/* ── File attach button — hidden in image mode ── */}
+      <div className="flex items-end gap-2 rounded-2xl border border-border bg-card px-3 py-3 shadow-lg shadow-black/5">
         {!isImageMode && (
           <>
             <input
@@ -213,8 +230,9 @@ export default function MessageInput() {
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isLoading}
                     className="shrink-0 text-muted-foreground hover:text-foreground"
+                    aria-label="Attach PDF or image"
                   >
-                    📎
+                    <Paperclip className="size-4" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>Attach PDF or image</TooltipContent>
@@ -223,7 +241,6 @@ export default function MessageInput() {
           </>
         )}
 
-        {/* ── Textarea ── */}
         <textarea
           ref={textareaRef}
           value={input}
@@ -234,11 +251,11 @@ export default function MessageInput() {
               ? "Write your reply..."
               : isImageMode
               ? "Describe the image you want to generate..."
-              : "Type a message... (Enter to send, Shift+Enter for new line)"
+              : "Type a message..."
           }
           disabled={isLoading}
           rows={1}
-          className="flex-1 bg-transparent resize-none outline-none text-sm text-foreground placeholder:text-muted-foreground max-h-40 overflow-y-auto disabled:opacity-50"
+          className="max-h-40 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
           style={{ minHeight: "24px" }}
           onInput={(e) => {
             e.target.style.height = "auto"
@@ -246,7 +263,6 @@ export default function MessageInput() {
           }}
         />
 
-        {/* ── Mic Button ── */}
         {!isImageMode && (
           <TooltipProvider>
             <Tooltip>
@@ -258,11 +274,12 @@ export default function MessageInput() {
                   disabled={isLoading || isTranscribing}
                   className={`shrink-0 ${
                     isListening
-                      ? "text-red-400 animate-pulse"
+                      ? "text-rose-500 animate-pulse"
                       : isTranscribing
-                      ? "text-yellow-400 animate-pulse"
+                      ? "text-amber-500"
                       : "text-muted-foreground"
                   }`}
+                  aria-label={getMicTooltip()}
                 >
                   {getMicIcon()}
                 </Button>
@@ -272,7 +289,6 @@ export default function MessageInput() {
           </TooltipProvider>
         )}
 
-        {/* ── Send Button ── */}
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -280,9 +296,16 @@ export default function MessageInput() {
                 onClick={handleSend}
                 disabled={!input.trim() || isLoading}
                 size="icon"
-                className="shrink-0"
+                className="shrink-0 shadow-sm"
+                aria-label={isImageMode ? "Generate image" : "Send message"}
               >
-                {isLoading ? "⏳" : isImageMode ? "🎨" : "➤"}
+                {isLoading ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : isImageMode ? (
+                  <Image className="size-4" />
+                ) : (
+                  <SendHorizontal className="size-4" />
+                )}
               </Button>
             </TooltipTrigger>
             <TooltipContent>
@@ -292,15 +315,14 @@ export default function MessageInput() {
         </TooltipProvider>
       </div>
 
-      {/* ── Token estimate + transcribing indicator ── */}
       <div className="flex justify-between px-1">
         {isTranscribing ? (
-          <p className="text-xs text-yellow-500">Transcribing your voice...</p>
+          <p className="text-xs text-amber-500">Transcribing your voice...</p>
         ) : (
           <span />
         )}
         {input && (
-          <p className="text-xs text-muted-foreground text-right">
+          <p className="text-right text-xs text-muted-foreground">
             ~{tokenEstimate} tokens in this message
           </p>
         )}

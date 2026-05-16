@@ -3,6 +3,11 @@
 
 import { estimateTokens, TOKEN_LIMIT } from "./tokenCounter"
 
+function messageTokens(message) {
+  const attachmentCost = message.attachmentType === "image" ? 300 : 0
+  return estimateTokens(message.content) + attachmentCost
+}
+
 export function trimHistory(messages = []) {
   // Always keep system prompt (first message if role === "system")
   const systemMessage = messages.find((m) => m.role === "system")
@@ -16,7 +21,7 @@ export function trimHistory(messages = []) {
 
   // Walk backwards through chat messages
   for (let i = chatMessages.length - 1; i >= 0; i--) {
-    const msgTokens = estimateTokens(chatMessages[i].content)
+    const msgTokens = messageTokens(chatMessages[i])
     if (tokenCount + msgTokens > TOKEN_LIMIT) break
     kept.unshift(chatMessages[i])
     tokenCount += msgTokens
