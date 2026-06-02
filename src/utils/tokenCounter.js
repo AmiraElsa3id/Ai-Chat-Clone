@@ -20,8 +20,8 @@ export function estimateMessagesTokens(messages = []) {
   }, 0)
 }
 
-export const TOKEN_LIMIT = 2000
-export const MESSAGE_TOKEN_LIMIT = 1400
+export const TOKEN_LIMIT = 8000
+export const MESSAGE_TOKEN_LIMIT = 3000
 
 export function getTokenStatus(usedTokens) {
   const percent = (usedTokens / TOKEN_LIMIT) * 100

@@ -3,7 +3,7 @@ export const modes = {
     label: "General",
     model: "meta-llama/Llama-3.1-8B-Instruct",
     temp: 0.7,
-    maxTokens: 1024,
+    maxTokens: 2048,
     systemPrompt: `You are a helpful, friendly AI assistant.
     Answer clearly and concisely.`,
   },
@@ -45,3 +45,7 @@ export const modes = {
 }
 
 export const defaultMode = "general"
+
+export function supportsVision(model) {
+  return /Vision|VL-/i.test(model)
+}

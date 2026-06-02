@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState } from "react"
-import { modes, defaultMode } from "../utils/modeConfig"
+import { createContext, useContext, useEffect, useReducer, useRef } from "react"
+import { modes, defaultMode, supportsVision } from "../utils/modeConfig"
 import { checkSafety } from "../utils/promptSafety"
 import { sendMessage, extractPdfText, fileToBase64 } from "../api/huggingface"
 import { generateImage } from "../api/imageGen"
@@ -12,143 +12,193 @@ import {
   deleteSession,
 } from "../api/sessionsApi"
 
+let nextId = 1
+function generateId() {
+  return `msg_${Date.now()}_${nextId++}`
+}
+
+function generateTitle(text) {
+  const cleaned = text.replace(/\n/g, " ").trim()
+  return cleaned.length > 40 ? cleaned.slice(0, 40) + "..." : cleaned
+}
+
+const initialState = {
+  sessions: [],
+  currentSession: null,
+  currentMode: defaultMode,
+  isLoading: false,
+  streamingMessage: "",
+  safetyWarning: null,
+  error: null,
+  replyTo: null,
+}
+
+function reducer(state, action) {
+  switch (action.type) {
+    case "SET_SESSIONS":
+      return { ...state, sessions: action.payload }
+    case "ADD_SESSION":
+      return { ...state, sessions: [action.payload, ...state.sessions] }
+    case "UPDATE_SESSION":
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.payload.id ? action.payload : s
+        ),
+        currentSession:
+          state.currentSession?.id === action.payload.id
+            ? action.payload
+            : state.currentSession,
+      }
+    case "REMOVE_SESSION":
+      return {
+        ...state,
+        sessions: state.sessions.filter((s) => s.id !== action.payload),
+        currentSession:
+          state.currentSession?.id === action.payload
+            ? null
+            : state.currentSession,
+      }
+    case "SET_CURRENT_SESSION":
+      return { ...state, currentSession: action.payload }
+    case "SET_CURRENT_MODE":
+      return { ...state, currentMode: action.payload }
+    case "SET_LOADING":
+      return { ...state, isLoading: action.payload }
+    case "SET_STREAMING":
+      return { ...state, streamingMessage: action.payload }
+    case "SET_SAFETY_WARNING":
+      return { ...state, safetyWarning: action.payload }
+    case "SET_ERROR":
+      return { ...state, error: action.payload }
+    case "SET_REPLY_TO":
+      return { ...state, replyTo: action.payload }
+    default:
+      return state
+  }
+}
+
 const ChatContext = createContext(null)
-const PDF_TEXT_CHAR_LIMIT = 3600
 
 export function ChatProvider({ children }) {
-  const [sessions, setSessions] = useState([])
-  const [currentSession, setCurrentSession] = useState(null)
-  const [currentMode, setCurrentMode] = useState(defaultMode)
-  const [isLoading, setIsLoading] = useState(false)
-  const [streamingMessage, setStreamingMessage] = useState("") // ← streaming
-  const [safetyWarning, setSafetyWarning] = useState(null)
-  const [error, setError] = useState(null)
-  const [replyTo, setReplyTo] = useState(null)
+  const [state, dispatch] = useReducer(reducer, initialState)
+  const abortRef = useRef(null)
 
   useEffect(() => {
     async function loadSessions() {
       try {
         const data = await getAllSessions()
-        setSessions(data)
+        dispatch({ type: "SET_SESSIONS", payload: data })
       } catch (err) {
-        setError("Failed to load sessions")
+        dispatch({ type: "SET_ERROR", payload: "Failed to load sessions" })
         console.error(err)
       }
     }
     loadSessions()
   }, [])
 
-  async function newChat(mode = currentMode) {
+  async function newChat(mode = state.currentMode) {
     const config = modes[mode]
     try {
       const session = await createSession("New Chat", mode, config.model)
-      setSessions((prev) => [session, ...prev])
-      setCurrentSession(session)
-      setCurrentMode(mode)
-      setSafetyWarning(null)
-      setReplyTo(null)
-      setError(null)
+      dispatch({ type: "ADD_SESSION", payload: session })
+      dispatch({ type: "SET_CURRENT_SESSION", payload: session })
+      dispatch({ type: "SET_CURRENT_MODE", payload: mode })
+      dispatch({ type: "SET_SAFETY_WARNING", payload: null })
+      dispatch({ type: "SET_REPLY_TO", payload: null })
+      dispatch({ type: "SET_ERROR", payload: null })
     } catch (err) {
-      setError("Failed to create new chat")
+      dispatch({ type: "SET_ERROR", payload: "Failed to create new chat" })
       console.error(err)
     }
   }
 
   function loadSession(session) {
-    setCurrentSession(session)
-    setCurrentMode(session.mode)
-    setSafetyWarning(null)
-    setReplyTo(null)
-    setError(null)
+    dispatch({ type: "SET_CURRENT_SESSION", payload: session })
+    dispatch({ type: "SET_CURRENT_MODE", payload: session.mode })
+    dispatch({ type: "SET_SAFETY_WARNING", payload: null })
+    dispatch({ type: "SET_REPLY_TO", payload: null })
+    dispatch({ type: "SET_ERROR", payload: null })
   }
 
   function changeMode(mode) {
-    setCurrentMode(mode)
-    setSafetyWarning(null)
+    dispatch({ type: "SET_CURRENT_MODE", payload: mode })
+    dispatch({ type: "SET_SAFETY_WARNING", payload: null })
   }
 
-  // ─── Send message (text + optional file) ──────────────────────────
-  async function handleSendMessage(text, attachment = null) {
-    if (!text.trim() || isLoading) return
+  function cancelStream() {
+    if (abortRef.current) {
+      abortRef.current.abort()
+      abortRef.current = null
+    }
+    dispatch({ type: "SET_LOADING", payload: false })
+    dispatch({ type: "SET_STREAMING", payload: "" })
+  }
 
-    const { isSafe, reason } = checkSafety(text)
-    if (!isSafe) {
-      setSafetyWarning(reason)
+  async function handleSendMessage(text, file = null) {
+    if (!text.trim() || state.isLoading) return
+    const safetyResult = checkSafety(text)
+    if (!safetyResult.isSafe) {
+      dispatch({ type: "SET_SAFETY_WARNING", payload: safetyResult.reason })
       return
     }
-    setSafetyWarning(null)
+    dispatch({ type: "SET_SAFETY_WARNING", payload: null })
+    dispatch({ type: "SET_ERROR", payload: null })
 
-    let session = currentSession
+    let session = state.currentSession
     if (!session) {
-      const config = modes[currentMode]
+      const config = modes[state.currentMode]
       try {
-        session = await createSession(text.slice(0, 40), currentMode, config.model)
-        setSessions((prev) => [session, ...prev])
-        setCurrentSession(session)
+        session = await createSession(generateTitle(text), state.currentMode, config.model)
+        dispatch({ type: "ADD_SESSION", payload: session })
+        dispatch({ type: "SET_CURRENT_SESSION", payload: session })
       } catch {
-        setError("Failed to create session")
+        dispatch({ type: "SET_ERROR", payload: "Failed to create session" })
         return
       }
     }
 
-    // ── Build user message content ──
     let userContent = text
     let userMessageMeta = {}
-    const file = attachment?.file || attachment
-    const selectedFileType = attachment?.type || (
-      file?.type === "application/pdf" ? "pdf" : file?.type?.startsWith("image/") ? "image" : null
-    )
 
     if (file) {
-      if (selectedFileType === "pdf") {
-        try {
-          const pdf = await extractPdfText(file)
-          const wasTruncated = pdf.text.length > PDF_TEXT_CHAR_LIMIT
-          const pdfText = wasTruncated
-            ? `${pdf.text.slice(0, PDF_TEXT_CHAR_LIMIT)}\n\n[PDF text truncated to fit the chat context.]`
-            : pdf.text
+      const actualFile = file.file || file
+      const fileType = file.type || (actualFile.type === "application/pdf" ? "pdf" : "image")
 
-          userContent = [
-            text,
-            "",
-            `Attached PDF: ${file.name}`,
-            `Pages with extractable text: ${pdf.extractedPageCount}/${pdf.pageCount}`,
-            "```",
-            pdfText,
-            "```",
-          ].join("\n")
-          userMessageMeta = {
-            attachmentName: file.name,
-            attachmentType: "pdf",
-            attachmentPageCount: pdf.pageCount,
-            attachmentExtractedPageCount: pdf.extractedPageCount,
-            attachmentTruncated: wasTruncated,
-          }
-        } catch (err) {
-          setError(err.message || "Failed to read PDF")
+      if (fileType === "pdf") {
+        try {
+          const pdfText = await extractPdfText(actualFile)
+          userContent = `${text}\n\nAttached PDF: ${actualFile.name}\n\`\`\`\n${pdfText.slice(0, 6000)}\n\`\`\``
+          userMessageMeta = { attachmentName: actualFile.name, attachmentType: "pdf" }
+        } catch {
+          dispatch({ type: "SET_ERROR", payload: "Failed to read PDF" })
           return
         }
-      } else if (selectedFileType === "image") {
+      } else if (fileType === "image") {
+        const config = modes[state.currentMode]
+        if (config && !supportsVision(config.model)) {
+          dispatch({ type: "SET_ERROR", payload: `"${actualFile.name}" is an image, but the ${config.label} mode uses a text-only model. Try uploading a PDF instead, or switch to a mode with a vision-capable model.` })
+          return
+        }
         try {
-          const base64 = await fileToBase64(file)
-          userMessageMeta = { attachmentName: file.name, attachmentType: "image", attachmentUrl: base64 }
+          const base64 = await fileToBase64(actualFile)
+          userMessageMeta = { attachmentName: actualFile.name, attachmentType: "image", attachmentUrl: base64 }
         } catch {
-          setError("Failed to read image")
+          dispatch({ type: "SET_ERROR", payload: "Failed to read image" })
           return
         }
       }
     }
 
-    // ── Build the message for display ──
     const userMessage = {
+      id: generateId(),
       role: "user",
       content: userContent,
       ...userMessageMeta,
     }
 
-    // ── Build the message for API (vision uses content array) ──
     const apiUserMessage =
-      selectedFileType === "image" && userMessageMeta.attachmentUrl
+      userMessageMeta.attachmentType === "image" && userMessageMeta.attachmentUrl
         ? {
             role: "user",
             content: [
@@ -165,13 +215,13 @@ export function ChatProvider({ children }) {
     const updatedMessages = [...prevMessages, userMessage]
     const trimmedMessages = trimHistory(updatedMessages)
 
-    if (!trimmedMessages.includes(userMessage) || isMessageTooLarge(userContent)) {
-      setError("This message is too large for the current token limit. Try shortening it or using a smaller file.")
+    if (!trimmedMessages.find((m) => m.id === userMessage.id) || isMessageTooLarge(userContent)) {
+      dispatch({ type: "SET_ERROR", payload: "This message is too large for the current token limit. Try shortening it or using a smaller file." })
       return
     }
 
     if (estimateMessagesTokens(trimmedMessages) >= TOKEN_LIMIT) {
-      setError("This conversation is at the token limit. Start a new chat or shorten the context.")
+      dispatch({ type: "SET_ERROR", payload: "This conversation is at the token limit. Start a new chat or shorten the context." })
       return
     }
 
@@ -188,85 +238,91 @@ export function ChatProvider({ children }) {
       )
     apiMessages[apiMessages.length - 1] = apiUserMessage
 
-    // Optimistic UI
-    setCurrentSession({ ...session, messages: updatedMessages })
-    setIsLoading(true)
-    setStreamingMessage("")
-    setError(null)
+    dispatch({ type: "SET_CURRENT_SESSION", payload: { ...session, messages: updatedMessages } })
+    dispatch({ type: "SET_LOADING", payload: true })
+    dispatch({ type: "SET_STREAMING", payload: "" })
+
+    const controller = new AbortController()
+    abortRef.current = controller
 
     try {
-      // ── Stream the response ──
       let fullReply = ""
 
-      await sendMessage(apiMessages, currentMode, (token, full) => {
+      await sendMessage(apiMessages, state.currentMode, (token, full) => {
         fullReply = full
-        setStreamingMessage(full)
-      })
+        dispatch({ type: "SET_STREAMING", payload: full })
+      }, controller.signal)
 
-      setStreamingMessage("")
+      if (controller.signal.aborted) return
 
-      const assistantMessage = { role: "assistant", content: fullReply }
+      dispatch({ type: "SET_STREAMING", payload: "" })
+
+      const assistantMessage = { id: generateId(), role: "assistant", content: fullReply }
       const finalMessages = [...updatedMessages, assistantMessage]
 
-      const saved = await updateSession(session.id, finalMessages)
-      setCurrentSession(saved)
-      setSessions((prev) => prev.map((s) => (s.id === saved.id ? saved : s)))
+      const shouldRename = session.title === "New Chat"
+      const title = shouldRename ? generateTitle(text) : undefined
+      const saved = await updateSession(session.id, finalMessages, title)
+      dispatch({ type: "UPDATE_SESSION", payload: saved })
     } catch (err) {
-      setError("Failed to get response. Please try again.")
+      if (err.name === "AbortError") return
+      const msg = err.message || ""
+      if (msg.includes("does not support image input")) {
+        dispatch({ type: "SET_ERROR", payload: "This model does not support images. Attach a PDF instead or use a vision-capable model." })
+      } else {
+        dispatch({ type: "SET_ERROR", payload: msg || "Failed to get response" })
+      }
       console.error(err)
-      setStreamingMessage("")
-      setCurrentSession(session)
+      dispatch({ type: "SET_STREAMING", payload: "" })
+      dispatch({ type: "SET_CURRENT_SESSION", payload: session })
     } finally {
-      setIsLoading(false)
+      abortRef.current = null
+      dispatch({ type: "SET_LOADING", payload: false })
     }
   }
 
-  // ─── Generate an image ─────────────────────────────────────────────
   async function handleGenerateImage(prompt) {
-    if (!prompt.trim() || isLoading) return
-    setSafetyWarning(null)
+    if (!prompt.trim() || state.isLoading) return
+    dispatch({ type: "SET_SAFETY_WARNING", payload: null })
+    dispatch({ type: "SET_ERROR", payload: null })
 
-    let session = currentSession
+    let session = state.currentSession
     if (!session) {
       try {
-        session = await createSession(prompt.slice(0, 40), "image", modes.image.model)
-        setSessions((prev) => [session, ...prev])
-        setCurrentSession(session)
+        session = await createSession(generateTitle(prompt), "image", modes.image.model)
+        dispatch({ type: "ADD_SESSION", payload: session })
+        dispatch({ type: "SET_CURRENT_SESSION", payload: session })
       } catch {
-        setError("Failed to create session")
+        dispatch({ type: "SET_ERROR", payload: "Failed to create session" })
         return
       }
     }
 
-    const userMessage = { role: "user", content: `Image prompt: ${prompt}` }
+    const userMessage = { id: generateId(), role: "user", content: `Image prompt: ${prompt}` }
     const updatedMessages = [...(session.messages || []), userMessage]
-    setCurrentSession({ ...session, messages: updatedMessages })
-    setIsLoading(true)
-    setError(null)
+    dispatch({ type: "SET_CURRENT_SESSION", payload: { ...session, messages: updatedMessages } })
+    dispatch({ type: "SET_LOADING", payload: true })
 
     try {
       const imageUrl = await generateImage(prompt)
-      const imageMessage = { role: "assistant", content: imageUrl, type: "image" }
+      const imageMessage = { id: generateId(), role: "assistant", content: imageUrl, type: "image" }
       const finalMessages = [...updatedMessages, imageMessage]
       const saved = await updateSession(session.id, finalMessages)
-      setCurrentSession(saved)
-      setSessions((prev) => prev.map((s) => (s.id === saved.id ? saved : s)))
+      dispatch({ type: "UPDATE_SESSION", payload: saved })
     } catch (err) {
-      setError("Failed to generate image. Please try again.")
+      dispatch({ type: "SET_ERROR", payload: err.message || "Failed to generate image. Please try again." })
       console.error(err)
     } finally {
-      setIsLoading(false)
+      dispatch({ type: "SET_LOADING", payload: false })
     }
   }
 
-  // ─── Delete a session ──────────────────────────────────────────────
   async function handleDeleteSession(id) {
     try {
       await deleteSession(id)
-      setSessions((prev) => prev.filter((s) => s.id !== id))
-      if (currentSession?.id === id) setCurrentSession(null)
+      dispatch({ type: "REMOVE_SESSION", payload: id })
     } catch (err) {
-      setError("Failed to delete session")
+      dispatch({ type: "SET_ERROR", payload: "Failed to delete session" })
       console.error(err)
     }
   }
@@ -274,23 +330,24 @@ export function ChatProvider({ children }) {
   return (
     <ChatContext.Provider
       value={{
-        sessions,
-        currentSession,
-        currentMode,
-        isLoading,
-        streamingMessage,
-        safetyWarning,
-        error,
-        replyTo,
-        setReplyTo,
+        sessions: state.sessions,
+        currentSession: state.currentSession,
+        currentMode: state.currentMode,
+        isLoading: state.isLoading,
+        streamingMessage: state.streamingMessage,
+        safetyWarning: state.safetyWarning,
+        error: state.error,
+        replyTo: state.replyTo,
+        setReplyTo: (payload) => dispatch({ type: "SET_REPLY_TO", payload }),
+        setSafetyWarning: (payload) => dispatch({ type: "SET_SAFETY_WARNING", payload }),
+        setError: (payload) => dispatch({ type: "SET_ERROR", payload }),
         newChat,
         loadSession,
         changeMode,
         handleSendMessage,
         handleGenerateImage,
         handleDeleteSession,
-        setSafetyWarning,
-        setError,
+        cancelStream,
       }}
     >
       {children}

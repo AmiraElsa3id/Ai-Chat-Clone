@@ -3,12 +3,11 @@ import { trimHistory } from "../utils/contextWindow"
 import * as pdfjsLib from "pdfjs-dist"
 import pdfjsWorker from "pdfjs-dist/build/pdf.worker?url"
 
-const HF_TOKEN = import.meta.env.VITE_HF_TOKEN
-const BASE_URL = "https://router.huggingface.co/v1"
+const BASE_URL = "/api/proxy/v1"
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
 
-export async function sendMessage(messages, mode = "general", onChunk = null) {
+export async function sendMessage(messages, mode = "general", onChunk = null, signal = null) {
   const config = modes[mode]
 
   const systemMessage = {
@@ -22,9 +21,9 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
   const response = await fetch(`${BASE_URL}/chat/completions`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${HF_TOKEN}`,
       "Content-Type": "application/json",
     },
+    signal,
     body: JSON.stringify({
       model: config.model,
       messages: trimmed,
@@ -35,8 +34,15 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
   })
 
   if (!response.ok) {
-    const err = await response.json()
-    throw new Error(err.error?.message || "HuggingFace API error")
+    const text = await response.text()
+    let msg
+    try {
+      const err = JSON.parse(text)
+      msg = typeof err.error === "string" ? err.error : err.error?.message
+    } catch {
+      msg = text
+    }
+    throw new Error(msg || `Request failed (${response.status})`)
   }
 
   if (useStreaming) {
@@ -45,16 +51,16 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
     let fullText = ""
 
     while (true) {
+      if (signal?.aborted) break
       const { done, value } = await reader.read()
       if (done) break
 
       const chunk = decoder.decode(value, { stream: true })
-      const lines = chunk.split("\n").filter((line) => line.startsWith("data: "))
+      const lines = chunk.split("\n").filter((l) => l.startsWith("data: "))
 
       for (const line of lines) {
         const raw = line.replace("data: ", "").trim()
         if (raw === "[DONE]") break
-
         try {
           const parsed = JSON.parse(raw)
           const token = parsed.choices?.[0]?.delta?.content || ""
@@ -63,7 +69,7 @@ export async function sendMessage(messages, mode = "general", onChunk = null) {
             onChunk(token, fullText)
           }
         } catch {
-          // Ignore incomplete streaming chunks.
+          // skip malformed chunks
         }
       }
     }
@@ -84,64 +90,20 @@ export async function extractPdfText(file) {
       disableFontFace: true,
     }).promise
 
-    const pages = []
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-      const page = await pdf.getPage(pageNumber)
-      const content = await page.getTextContent({
-        normalizeWhitespace: true,
-        disableCombineTextItems: false,
-      })
-      const pageText = textItemsToLines(content.items)
-
-      if (pageText) {
-        pages.push(`--- Page ${pageNumber} ---\n${pageText}`)
-      }
-
-      page.cleanup()
+    let text = ""
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i)
+      const content = await page.getTextContent()
+      text += content.items.map((item) => item.str).join(" ") + "\n"
     }
 
-    const result = pages.join("\n\n").trim()
-    if (!result) {
-      throw new Error("PDF appears to be empty or image-based. This reader can only extract selectable text.")
-    }
-
-    return {
-      text: result,
-      pageCount: pdf.numPages,
-      extractedPageCount: pages.length,
-    }
+    const result = text.trim()
+    if (!result) throw new Error("PDF appears to be empty or image-based (no extractable text)")
+    return result
   } catch (err) {
     console.error("PDF extraction error:", err)
     throw new Error(err.message || "Failed to read PDF")
   }
-}
-
-function textItemsToLines(items = []) {
-  const lines = new Map()
-
-  for (const item of items) {
-    const value = item.str?.trim()
-    if (!value) continue
-
-    const [, , , , x = 0, y = 0] = item.transform || []
-    const lineKey = Math.round(y)
-    const current = lines.get(lineKey) || []
-    current.push({ x, value })
-    lines.set(lineKey, current)
-  }
-
-  return [...lines.entries()]
-    .sort(([a], [b]) => b - a)
-    .map(([, lineItems]) =>
-      lineItems
-        .sort((a, b) => a.x - b.x)
-        .map((item) => item.value)
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim()
-    )
-    .filter(Boolean)
-    .join("\n")
 }
 
 export async function fileToBase64(file) {

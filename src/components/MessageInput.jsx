@@ -5,8 +5,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/t
 import { estimateTokens } from "../utils/tokenCounter"
 import { FileText, Image, Loader2, Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
 
-const HF_TOKEN = import.meta.env.VITE_HF_TOKEN
-const WHISPER_URL = "https://router.huggingface.co/hf-inference/models/openai/whisper-large-v3"
+const WHISPER_URL = "/api/proxy/hf-inference/models/openai/whisper-large-v3"
 
 export default function MessageInput() {
   const { handleSendMessage, handleGenerateImage, currentMode, isLoading, replyTo, setReplyTo } = useChat()
@@ -118,7 +117,7 @@ export default function MessageInput() {
     try {
       const res = await fetch(WHISPER_URL, {
         method: "POST",
-        headers: { Authorization: `Bearer ${HF_TOKEN}` },
+        headers: { "Content-Type": "audio/webm" },
         body: blob,
       })
 
@@ -211,7 +210,7 @@ export default function MessageInput() {
         </div>
       )}
 
-      <div className="flex items-end gap-2 rounded-2xl border border-border bg-card px-3 py-3 shadow-lg shadow-black/5">
+      <div className="flex items-end gap-1.5 rounded-2xl border border-border bg-card px-2 py-2 shadow-lg shadow-black/5 sm:gap-2 sm:px-3 sm:py-3">
         {!isImageMode && (
           <>
             <input
@@ -229,7 +228,7 @@ export default function MessageInput() {
                     size="icon"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isLoading}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
                     aria-label="Attach PDF or image"
                   >
                     <Paperclip className="size-4" />
@@ -255,7 +254,7 @@ export default function MessageInput() {
           }
           disabled={isLoading}
           rows={1}
-          className="max-h-40 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
+          className="max-h-32 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50 sm:max-h-40"
           style={{ minHeight: "24px" }}
           onInput={(e) => {
             e.target.style.height = "auto"
@@ -272,7 +271,7 @@ export default function MessageInput() {
                   size="icon"
                   onClick={toggleListening}
                   disabled={isLoading || isTranscribing}
-                  className={`shrink-0 ${
+                  className={`size-8 shrink-0 ${
                     isListening
                       ? "text-rose-500 animate-pulse"
                       : isTranscribing
@@ -296,7 +295,7 @@ export default function MessageInput() {
                 onClick={handleSend}
                 disabled={!input.trim() || isLoading}
                 size="icon"
-                className="shrink-0 shadow-sm"
+                className="size-8 shrink-0 shadow-sm"
                 aria-label={isImageMode ? "Generate image" : "Send message"}
               >
                 {isLoading ? (
